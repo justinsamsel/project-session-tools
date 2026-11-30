@@ -3,9 +3,24 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appendDecision, condenseStatus, staleItems, writeStatus } from "../writer.js";
+import { appendDecision, condenseStatus, LIST_CAP, staleItems, writeStatus } from "../writer.js";
+import { BUILT_MARK, currentState } from "../context.js";
 
-const STATUS = `---
+/** A Current State built from parts (report 1135), as status_write writes it. */
+const BUILT_STATE = `${BUILT_MARK}
+
+Old state.
+
+**Overall phase:** active
+
+**Next:**
+- Ship feature D
+- Write the README
+
+**Blocked on:** none`;
+
+/** The old free-text kind, before a folder's first wrap-up under report 1135. */
+const STATUS_OLD = `---
 type: status
 status: active
 last-updated: 2026-10-01
@@ -29,6 +44,8 @@ Old state.
 
 ---
 `;
+
+const STATUS = STATUS_OLD.replace("Old state.", BUILT_STATE);
 
 const DECISIONS = `---
 type: decisions
@@ -54,14 +71,17 @@ function project(status = STATUS, crlf = false): string {
 
 const statusOf = (dir: string) => readFileSync(join(dir, "context", "STATUS.md"), "utf8");
 
-test("status_write inserts newest-first, overwrites Current State, keeps health", () => {
-  const dir = project();
-  const r = writeStatus(dir, { date: "2026-10-28", label: "Second", currentState: "New state.", completed: ["Shipped D"], nextSteps: ["Tag release"] });
+test("status_write inserts newest-first, builds Current State from the summary and the entry, keeps health", () => {
+  const dir = project(STATUS_OLD);
+  const r = writeStatus(dir, { date: "2026-10-28", label: "Second", summary: "New state.", completed: ["Shipped D"], nextSteps: ["Tag release"] });
   assert.equal(r.action, "inserted");
   assert.equal(r.replacedCurrentState, "Old state.");
   const t = statusOf(dir);
   assert.ok(t.indexOf("## 2026-10-28, Second") < t.indexOf("## 2026-10-01, First session"));
-  assert.match(t, /## Current State\n\nNew state\.\n\n---/);
+  assert.ok(
+    t.includes(`## Current State\n\n${BUILT_MARK}\n\nNew state.\n\n**Overall phase:** active\n\n**Next:**\n- Tag release\n\n**Blocked on:** none\n\n---`),
+    t,
+  );
   assert.doesNotMatch(t, /Old state/);
   assert.match(t, /^last-updated: 2026-10-28$/m);
   assert.match(t, /^health: 70$/m);
@@ -209,7 +229,7 @@ test("stale_items counts a reworded follow-up as done, but not a loosely related
 
 test("condense keeps 5 entries when 6 would still leave STATUS over 120 lines", () => {
   const long = (d: number) => `## 2026-10-${String(d).padStart(2, "0")}, S${d}\n\n**Completed:**\n${Array.from({ length: 16 }, (_, j) => `- item ${d}.${j}`).join("\n")}\n\n---\n`;
-  const status = `# STATUS\n\n## Current State\n\nNow.\n\n---\n\n${[20, 19, 18, 17, 16, 15, 14].map(long).join("\n")}`;
+  const status = `# STATUS\n\n## Current State\n\n${BUILT_STATE.replace("Old state.", "Now.")}\n\n---\n\n${[20, 19, 18, 17, 16, 15, 14].map(long).join("\n")}`;
   const dir = project(status);
   const r = writeStatus(dir, { date: "2026-10-21", label: "S21", completed: ["x"] });
   assert.equal(r.bloat.needed, true);
@@ -269,4 +289,92 @@ test("status_write drop guard is quiet when Current State is not given or is new
   const r2 = writeStatus(bare, { date: "2026-10-28", label: "S", currentState: "Brand new." });
   assert.equal(r2.replacedCurrentState, null);
   assert.deepEqual(r2.droppedCurrentState, []);
+});
+
+// ---------- report 1135: Current State built from parts ----------
+
+const sectionOf = (t: string) => /## Current State\n\n([\s\S]*?)\n\n---/.exec(t)![1];
+
+test("1135: a call with no summary is refused before the first build, and the file is untouched", () => {
+  const dir = project(STATUS_OLD);
+  const before = statusOf(dir);
+  assert.throws(() => writeStatus(dir, { date: "2026-10-28", label: "S", completed: ["x"] }), /needs a summary/);
+  assert.equal(statusOf(dir), before);
+});
+
+test("1135: Next and Blocked on equal the newest entry's after a wrap-up", () => {
+  const dir = project();
+  writeStatus(dir, { date: "2026-10-28", label: "S", summary: "Pilot is live.", nextSteps: ["Read the 7 AM log", "Delete the old file"], blockers: ["Vendor reply"] });
+  const s = sectionOf(statusOf(dir));
+  assert.match(s, /\*\*Next:\*\*\n- Read the 7 AM log\n- Delete the old file\n\n\*\*Blocked on:\*\*\n- Vendor reply$/);
+});
+
+test("1135: a summary over the limit is refused with the reason; over 600 warns", () => {
+  const dir = project();
+  const before = statusOf(dir);
+  assert.throws(() => writeStatus(dir, { date: "2026-10-28", label: "S", summary: "x".repeat(1501) }), /1501 characters, over the 1500 limit/);
+  assert.equal(statusOf(dir), before);
+  const r = writeStatus(dir, { date: "2026-10-28", label: "S", summary: "Long. ".repeat(110).trim() });
+  assert.match(r.warnings.join(" "), /readers show the first 600/);
+});
+
+test("1135: a summary cannot carry a heading, a --- line, the built labels or a comment", () => {
+  const dir = project();
+  for (const bad of ["A.\n---\nB.", "A.\n## Heading", "A.\n**Next:**\n- x", "A. <!-- note -->"])
+    assert.throws(() => writeStatus(dir, { date: "2026-10-28", label: "S", summary: bad }));
+});
+
+test("1135: no summary on a built section keeps the summary and rebuilds the lists from the merged entry", () => {
+  const dir = project();
+  writeStatus(dir, { date: "2026-10-28", label: "S", summary: "Kept summary.", nextSteps: ["First"] });
+  const r = writeStatus(dir, { date: "2026-10-28", label: "S", nextSteps: ["Second"], blockers: ["New blocker"] });
+  assert.equal(r.action, "merged");
+  assert.equal(r.replacedCurrentState, null);
+  assert.deepEqual(r.droppedCurrentState, []);
+  const s = sectionOf(statusOf(dir));
+  assert.match(s, /^<!-- Built by status_write[^\n]*-->\n\nKept summary\.\n\n\*\*Overall phase:\*\* active\n\n/);
+  assert.match(s, /\*\*Next:\*\*\n- First\n- Second\n\n\*\*Blocked on:\*\*\n- New blocker$/);
+});
+
+test("1135: lists are capped, the rest counted; empty lists say none", () => {
+  const dir = project();
+  const next = Array.from({ length: LIST_CAP + 2 }, (_, i) => `Step ${i + 1}`);
+  writeStatus(dir, { date: "2026-10-28", label: "S", summary: "Busy.", nextSteps: next });
+  const s = sectionOf(statusOf(dir));
+  assert.match(s, /- Step 5\n- 2 more in the newest entry\n\n\*\*Blocked on:\*\* none$/);
+  assert.doesNotMatch(s, /Step 6/);
+  writeStatus(dir, { date: "2026-10-29", label: "T", summary: "Quiet.", completed: ["x"] });
+  assert.match(sectionOf(statusOf(dir)), /\*\*Next:\*\* none recorded\n\n\*\*Blocked on:\*\* none$/);
+});
+
+test("1135: phase comes from the call, else the built section, else frontmatter status", () => {
+  const dir = project();
+  writeStatus(dir, { date: "2026-10-28", label: "S", summary: "A.", phase: "on-hold" });
+  assert.match(statusOf(dir), /\*\*Overall phase:\*\* on-hold/);
+  assert.match(statusOf(dir), /^status: on-hold$/m);
+  writeStatus(dir, { date: "2026-10-29", label: "T", completed: ["x"] });
+  assert.match(statusOf(dir), /\*\*Overall phase:\*\* on-hold/);
+});
+
+test("1135: the drop guard compares summary to summary on a built section", () => {
+  const dir = project(STATUS.replace("Old state.", "Track 1 is live. Canary #100001 stays Open."));
+  const r = writeStatus(dir, { date: "2026-10-28", label: "S", summary: "Track 1 is live." });
+  assert.deepEqual(r.droppedCurrentState, ["Canary #100001 stays Open."]);
+});
+
+test("1135: a Current State at the end of the file is replaced, not duplicated; CRLF kept", () => {
+  const dir = project("# STATUS\n\n## Current State\n\nOld text.\n", true);
+  writeStatus(dir, { date: "2026-10-28", label: "S", summary: "New." });
+  const t = statusOf(dir);
+  assert.equal(t.match(/## Current State/g)!.length, 1);
+  assert.doesNotMatch(t, /Old text/);
+  assert.ok(!/[^\r]\n/.test(t), "every LF is preceded by CR");
+});
+
+test("1135: the snapshot reader gives a built section's summary only, whole, with no marker", () => {
+  const summary = "Pilot is live on two sites. ".repeat(20).trim(); // 559 characters
+  const dir = project();
+  writeStatus(dir, { date: "2026-10-28", label: "S", summary, nextSteps: ["a", "b"], blockers: ["c"] });
+  assert.equal(currentState(statusOf(dir)), summary);
+  assert.equal(currentState("## Current State\n\n<!-- note -->\nFree text.\n\n---\n"), "Free text.");
 });

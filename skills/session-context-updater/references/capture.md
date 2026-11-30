@@ -109,7 +109,7 @@ Edit only sections that changed. Replace the old fact; do not timestamp facts; d
 
 ### STATUS.md
 
-Required: title, **Current State** (one-liner + overall phase: Planning / In Progress / Blocked / Testing / Validation / Complete / On Hold / Cancelled). The one-liner must be specific. `status_write` places the Current State and the dated block; you supply the content.
+Required: title, **Current State**. `status_write` builds the section: you supply a specific `summary` (where the work stands, up to 600 characters) and `phase`; the tool adds the marker comment, `**Overall phase:**`, and `**Next:**` / `**Blocked on:**` copied from the newest entry. Never edit the section by hand. Reference text belongs in PROJECT_BRIEF.md or `references/docs/`, not in the summary.
 
 Dated entry shape:
 

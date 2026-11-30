@@ -50,9 +50,16 @@ Default templates for the three-file context structure. Use these when bootstrap
 # Status: [Project Name]
 
 ## Current State
-[One-line summary of where the project stands right now. Update this line each session.]
+
+<!-- Built by status_write at each wrap-up from a summary plus the newest entry's Next Steps and Blockers. Do not edit by hand. -->
+
+[Where the project stands right now, in plain sentences, up to 600 characters.]
 
 **Overall phase:** [e.g., Planning / In Progress / Blocked / Testing / Complete]
+
+**Next:** none recorded
+
+**Blocked on:** none
 
 ---
 

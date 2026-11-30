@@ -16,7 +16,7 @@ import {
   resolveProject,
   snapshot,
 } from "./context.js";
-import { appendDecision, condenseStatus, staleItems, writeStatus } from "./writer.js";
+import { appendDecision, condenseStatus, LIST_CAP, staleItems, SUMMARY_MAX, SUMMARY_WARN, writeStatus } from "./writer.js";
 import { collectTickets, loadTicketFiles, scaffold, ticketsRoot, triage } from "./tickets.js";
 
 const server = new McpServer(
@@ -172,23 +172,29 @@ server.registerTool(
   {
     title: "Write STATUS entry",
     description:
-      "Session wrap-up write to STATUS.md (session-context-updater Step 4). Overwrites Current State in place when given, inserts a new dated " +
-      "`## YYYY-MM-DD, label` block newest-first (or merges new bullets into today's block with the same label), refreshes frontmatter " +
-      "`last-updated` (and `status` when `phase` is given), and keeps health/last-check untouched. Returns a bloat check; when `bloat.needed` " +
-      "is true, write one-line outcomes for `bloat.wouldCondense` and call status_condense. Bullets must be specific and actionable.",
+      "Session wrap-up write to STATUS.md (session-context-updater Step 4). Inserts a new dated `## YYYY-MM-DD, label` block newest-first " +
+      "(or merges new bullets into today's block with the same label), then rebuilds the whole Current State section from parts: a marker " +
+      "comment, the `summary`, `**Overall phase:**`, and `**Next:**` / `**Blocked on:**` copied from the newest entry's Next Steps and " +
+      `Blockers (first ${LIST_CAP} each, the rest counted; an empty list reads none). Refreshes frontmatter \`last-updated\` (and \`status\` ` +
+      "when `phase` is given) and keeps health/last-check untouched. Refused with nothing written when there is no summary and the section " +
+      `has not been built yet, or when the summary is over ${SUMMARY_MAX} characters. Returns a bloat check; when \`bloat.needed\` is true, ` +
+      "write one-line outcomes for `bloat.wouldCondense` and call status_condense. Bullets must be specific and actionable.",
     inputSchema: {
       project: z.string().describe("Project folder name, ticket number, or absolute path."),
       label: z.string().describe("Short session label for the heading, e.g. 'MCP server pilot'."),
       date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("Entry date, default today (local)."),
-      currentState: z
+      summary: z
         .string()
         .optional()
         .describe(
-          "Replaces the WHOLE Current State section (specific one-liner + phase). Carry forward any lines in it that are still true; " +
-            "the old text comes back as replacedCurrentState, and every old sentence the new text does not carry comes back in " +
-            "droppedCurrentState with a line in warnings (the write still happens). Re-add each dropped sentence that is still true.",
+          `Where the work stands, in plain sentences: no headings, no --- line, no list of next steps (those come from the entry). ` +
+            `Readers show ${SUMMARY_WARN} characters (warning above that); over ${SUMMARY_MAX} is refused. Required the first time a folder is ` +
+            "wrapped up under this format; after that, leave it out to keep the old summary and rebuild only the lists. The old text " +
+            "comes back as replacedCurrentState, and every old summary sentence the new one does not carry comes back in droppedCurrentState " +
+            "with a line in warnings. Re-add each dropped sentence that is still true, or move it to the BRIEF or references/docs/.",
         ),
-      phase: z.string().optional().describe("Frontmatter status to set, e.g. active, on-hold, complete."),
+      currentState: z.string().optional().describe("Older name for summary, still accepted. Send summary instead."),
+      phase: z.string().optional().describe("Frontmatter status to set, e.g. active, on-hold, complete. Also the Overall phase line."),
       completed: bulletList,
       inProgress: bulletList,
       blockers: bulletList,

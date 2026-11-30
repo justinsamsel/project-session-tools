@@ -21618,9 +21618,20 @@ function contextFile(dir, name) {
   for (const p of [join(dir, "context", name), join(dir, name)]) if (existsSync(p)) return p;
   return null;
 }
+var BUILT_MARK = "<!-- Built by status_write at each wrap-up from a summary plus the newest entry's Next Steps and Blockers. Do not edit by hand. -->";
+var BUILT_RE = /<!--\s*Built by status_write\b[\s\S]*?-->/;
+var BUILT_PARTS = /^\*\*(?:Overall phase|Next|Blocked on):\*\*/im;
+function parseBuiltState(section) {
+  if (!BUILT_RE.test(section)) return null;
+  const rest = section.replace(BUILT_RE, "").replace(/\r\n/g, "\n").trim();
+  const cut = rest.search(BUILT_PARTS);
+  const phase = /^\*\*Overall phase:\*\*[ \t]*(.*)$/im.exec(rest)?.[1].trim() || null;
+  return { summary: (cut >= 0 ? rest.slice(0, cut) : rest).trim(), phase };
+}
 function currentState(body, maxChars = 600) {
-  const sec = /^##\s+Current (?:State|phase)\s*\r?\n([\s\S]*?)(?=^##\s|^---\s*$)/im.exec(body);
-  let text = sec?.[1].trim() ?? null;
+  const sec = /^##\s+Current (?:State|phase)\s*\r?\n([\s\S]*?)(?=^##\s|^---\s*$|$(?![\s\S]))/im.exec(body);
+  const built = sec ? parseBuiltState(sec[1]) : null;
+  let text = built ? built.summary || null : sec?.[1].replace(/<!--[\s\S]*?-->/g, "").trim() ?? null;
   if (!text) {
     const lead = /^\*\*(?:Overall Phase|Current State|Phase)[^*]*\*\*.*$/im.exec(body);
     text = lead?.[0].trim() ?? null;
@@ -21925,6 +21936,9 @@ var BLOAT_LINES = 120;
 var BLOAT_ENTRIES = 8;
 var KEEP_DEFAULT = 6;
 var KEEP_MIN = 5;
+var SUMMARY_WARN = 600;
+var SUMMARY_MAX = 1500;
+var LIST_CAP = 5;
 function eolOf(text) {
   return text.includes("\r\n") ? "\r\n" : "\n";
 }
@@ -21951,16 +21965,25 @@ function requireStatus(dir) {
   if (!p) throw new Error("No STATUS.md in this project. Bootstrap with session-context-updater Entry Point B first.");
   return p;
 }
+var SECTION_RE = /^(##[ \t]+Current (?:State|phase)[ \t]*\n)([\s\S]*?)(?=^##\s|^---\s*$|$(?![\s\S]))/im;
+var LEAD_RE = /^\*\*(?:Overall Phase|Current State|Phase):?\*\*.*$/im;
+function readCurrentState(body) {
+  const s = SECTION_RE.exec(body);
+  if (s) return s[2].trim();
+  return LEAD_RE.exec(body)?.[0].trim() ?? null;
+}
 function setCurrentState(body, state) {
-  const section = /^(##[ \t]+Current (?:State|phase)[ \t]*\n)([\s\S]*?)(?=^##\s|^---\s*$)/im;
-  const s = section.exec(body);
-  if (s) return { body: body.replace(section, (_m, head) => `${head}
-${state.trim()}
+  const s = SECTION_RE.exec(body);
+  if (s) {
+    const tail = body.slice(s.index + s[0].length) ? "\n\n" : "\n";
+    return { body: body.replace(SECTION_RE, (_m, head) => `${head}
+${state.trim()}${tail}`), replaced: s[2].trim() };
+  }
+  const l = LEAD_RE.exec(body);
+  if (l) return { body: body.replace(LEAD_RE, () => `## Current State
 
-`), replaced: s[2].trim() };
-  const lead = /^\*\*(?:Overall Phase|Current State|Phase):?\*\*.*$/im;
-  const l = lead.exec(body);
-  if (l) return { body: body.replace(lead, state.trim()), replaced: l[0].trim() };
+${state.trim()}
+`), replaced: l[0].trim() };
   const h1 = /^#\s.*\n/m.exec(body);
   const block = `## Current State
 
@@ -21972,6 +21995,36 @@ ${state.trim()}
   if (!h1) return { body: block + body, replaced: null };
   const at = h1.index + h1[0].length;
   return { body: body.slice(0, at) + "\n" + block + body.slice(at).replace(/^\n+/, ""), replaced: null };
+}
+function checkSummary(summary) {
+  if (summary.length > SUMMARY_MAX)
+    throw new Error(
+      `summary is ${summary.length} characters, over the ${SUMMARY_MAX} limit. Move reference text to PROJECT_BRIEF.md or a file under references/docs/, name it in the wrap-up report, and send a summary of where the work stands.`
+    );
+  if (/^(?:#{1,6}\s|---\s*$)/m.test(summary)) throw new Error("summary cannot contain a heading or a --- line; either would end the Current State section.");
+  if (/^\*\*(?:Overall phase|Next|Blocked on):\*\*/im.test(summary))
+    throw new Error("summary cannot contain the Overall phase, Next or Blocked on lines; status_write writes those itself.");
+  if (/<!--/.test(summary)) throw new Error("summary cannot contain an HTML comment.");
+  return summary.length > SUMMARY_WARN ? [`summary is ${summary.length} characters; readers show the first ${SUMMARY_WARN}. Shorten it, or move detail to the BRIEF.`] : [];
+}
+function listLines(label, items, empty) {
+  if (!items.length) return [`**${label}:** ${empty}`];
+  const lines = [`**${label}:**`, ...items.slice(0, LIST_CAP).map((b) => `- ${b}`)];
+  if (items.length > LIST_CAP) lines.push(`- ${items.length - LIST_CAP} more in the newest entry`);
+  return lines;
+}
+function buildCurrentState(summary, phase, nextSteps, blockers) {
+  return [
+    BUILT_MARK,
+    "",
+    summary.trim(),
+    "",
+    `**Overall phase:** ${phase}`,
+    "",
+    ...listLines("Next", nextSteps, "none recorded"),
+    "",
+    ...listLines("Blocked on", blockers, "none")
+  ].join("\n");
 }
 function datedBlocks(body) {
   return [...body.matchAll(/^##\s+(\d{4}-\d{2}-\d{2}).*\n[\s\S]*?(?=^##\s|$(?![\s\S]))/gm)].map((m) => ({
@@ -22052,12 +22105,19 @@ function writeStatus(dir, input) {
   const date3 = input.date ?? today();
   const heading = `${date3}, ${input.label.trim()}`;
   let { fm, body } = splitFrontmatter(text);
-  let replacedCurrentState = null;
-  if (input.currentState) ({ body, replaced: replacedCurrentState } = setCurrentState(body, input.currentState));
-  const droppedCurrentState = replacedCurrentState && input.currentState ? droppedSentences(replacedCurrentState, input.currentState) : [];
-  const warnings = droppedCurrentState.length ? [
-    `Current State dropped ${droppedCurrentState.length} sentence${droppedCurrentState.length === 1 ? "" : "s"} from the old text; check each in droppedCurrentState is resolved, else carry it forward.`
-  ] : [];
+  const summary = (input.summary ?? input.currentState ?? "").trim() || null;
+  const oldState = readCurrentState(body);
+  const built = oldState ? parseBuiltState(oldState) : null;
+  if (!summary && !built)
+    throw new Error(
+      `status_write needs a summary: this folder's Current State has not been built from parts yet. Send \`summary\` (where the work stands, plain sentences, up to ${SUMMARY_WARN} characters shown, ${SUMMARY_MAX} at most). Move any reference text from the old section to PROJECT_BRIEF.md or references/docs/ and ask the user before dropping anything.`
+    );
+  const warnings = summary ? checkSummary(summary) : [];
+  const droppedCurrentState = summary && oldState ? droppedSentences(built ? built.summary : oldState, summary) : [];
+  if (droppedCurrentState.length)
+    warnings.push(
+      `Current State dropped ${droppedCurrentState.length} sentence${droppedCurrentState.length === 1 ? "" : "s"} from the old text; check each in droppedCurrentState is resolved, else carry it forward or move it to the BRIEF.`
+    );
   const sameRe = new RegExp(`^##\\s+${heading.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\n[\\s\\S]*?(?=^##\\s|$(?![\\s\\S]))`, "im");
   const same = sameRe.exec(body);
   let action;
@@ -22078,6 +22138,12 @@ function writeStatus(dir, input) {
     action = "inserted";
     added = SUBSECTIONS.reduce((n, [k]) => n + bullets(input[k]).length, 0);
   }
+  const newest = statusEntries(body)[0];
+  const phase = input.phase?.trim() || built?.phase || parseFrontmatter(text).data.status || "not recorded";
+  const state = buildCurrentState(summary ?? built.summary, phase, newest?.nextSteps ?? [], newest?.blockers ?? []);
+  let replacedCurrentState;
+  ({ body, replaced: replacedCurrentState } = setCurrentState(body, state));
+  if (!summary) replacedCurrentState = null;
   let out = fm + body;
   if (fm) {
     const updates = { "last-updated": date3 };
@@ -22547,15 +22613,16 @@ server.registerTool(
   "status_write",
   {
     title: "Write STATUS entry",
-    description: "Session wrap-up write to STATUS.md (session-context-updater Step 4). Overwrites Current State in place when given, inserts a new dated `## YYYY-MM-DD, label` block newest-first (or merges new bullets into today's block with the same label), refreshes frontmatter `last-updated` (and `status` when `phase` is given), and keeps health/last-check untouched. Returns a bloat check; when `bloat.needed` is true, write one-line outcomes for `bloat.wouldCondense` and call status_condense. Bullets must be specific and actionable.",
+    description: `Session wrap-up write to STATUS.md (session-context-updater Step 4). Inserts a new dated \`## YYYY-MM-DD, label\` block newest-first (or merges new bullets into today's block with the same label), then rebuilds the whole Current State section from parts: a marker comment, the \`summary\`, \`**Overall phase:**\`, and \`**Next:**\` / \`**Blocked on:**\` copied from the newest entry's Next Steps and Blockers (first ${LIST_CAP} each, the rest counted; an empty list reads none). Refreshes frontmatter \`last-updated\` (and \`status\` when \`phase\` is given) and keeps health/last-check untouched. Refused with nothing written when there is no summary and the section has not been built yet, or when the summary is over ${SUMMARY_MAX} characters. Returns a bloat check; when \`bloat.needed\` is true, write one-line outcomes for \`bloat.wouldCondense\` and call status_condense. Bullets must be specific and actionable.`,
     inputSchema: {
       project: external_exports.string().describe("Project folder name, ticket number, or absolute path."),
       label: external_exports.string().describe("Short session label for the heading, e.g. 'MCP server pilot'."),
       date: external_exports.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("Entry date, default today (local)."),
-      currentState: external_exports.string().optional().describe(
-        "Replaces the WHOLE Current State section (specific one-liner + phase). Carry forward any lines in it that are still true; the old text comes back as replacedCurrentState, and every old sentence the new text does not carry comes back in droppedCurrentState with a line in warnings (the write still happens). Re-add each dropped sentence that is still true."
+      summary: external_exports.string().optional().describe(
+        `Where the work stands, in plain sentences: no headings, no --- line, no list of next steps (those come from the entry). Readers show ${SUMMARY_WARN} characters (warning above that); over ${SUMMARY_MAX} is refused. Required the first time a folder is wrapped up under this format; after that, leave it out to keep the old summary and rebuild only the lists. The old text comes back as replacedCurrentState, and every old summary sentence the new one does not carry comes back in droppedCurrentState with a line in warnings. Re-add each dropped sentence that is still true, or move it to the BRIEF or references/docs/.`
       ),
-      phase: external_exports.string().optional().describe("Frontmatter status to set, e.g. active, on-hold, complete."),
+      currentState: external_exports.string().optional().describe("Older name for summary, still accepted. Send summary instead."),
+      phase: external_exports.string().optional().describe("Frontmatter status to set, e.g. active, on-hold, complete. Also the Overall phase line."),
       completed: bulletList,
       inProgress: bulletList,
       blockers: bulletList,

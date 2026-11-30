@@ -35,11 +35,11 @@ The `project-session-tools` MCP server places STATUS and DECISIONS writes, keeps
 | Tool | Does |
 |---|---|
 | `stale_items` | Step 1.4 staleness scan |
-| `status_write` | Step 4 STATUS: Current State, new dated block (or merge into today's same-label block), frontmatter. Returns `replacedCurrentState`, `droppedCurrentState`, `warnings` and `bloat` |
+| `status_write` | Step 4 STATUS: new dated block (or merge into today's same-label block), Current State rebuilt from `summary` plus that entry's Next Steps and Blockers, frontmatter. Returns `replacedCurrentState`, `droppedCurrentState`, `warnings` and `bloat` |
 | `status_condense` | Only when `bloat.needed` lists `bloat.wouldCondense`; pass a one-line outcome per date |
 | `decision_append` | Step 4 DECISIONS entry, Superseded marker via `supersedes` |
 
-`currentState` replaces the whole section: carry forward lines still true. Then take each sentence in `droppedCurrentState`: still true, call `status_write` again with it re-added; resolved, leave it out; unsure, name it under **Heads up**. If `bloat.reasons` says too few dated entries to fold, trim by hand only when the session touched that section; otherwise name it under **Heads up**. Commit the `path` each tool returns (Step 6): the commit guard does not see MCP writes. Tool results already confirm headings, so skip the Step 6 audit grep for those files.
+**Current State is built by the tool, never by hand.** Send `summary`: where the work stands, plain sentences, up to 600 characters (readers show 600; over 1,500 is refused with nothing written). No headings, `---` lines, Next or Blocked lists: the tool writes `**Overall phase:**` from `phase` and copies `**Next:**` and `**Blocked on:**` from the newest entry (first 5 each). A folder whose section has no `Built by status_write` marker has not been converted: the call without `summary` is refused, and the first `summary` replaces the old free text, so move reference text that is still true to PROJECT_BRIEF.md or a file under `references/docs/` first, name where it went in the card, and ask the user by popup before dropping anything else. On a converted folder, leave `summary` out when where-it-stands did not change; the tool keeps the old summary and rebuilds the lists. Then take each sentence in `droppedCurrentState`: still true, call `status_write` again with it re-added or moved; resolved, leave it out; unsure, name it under **Heads up**. If `bloat.reasons` says too few dated entries to fold, trim by hand only when the session touched that section; otherwise name it under **Heads up**. Commit the `path` each tool returns (Step 6): the commit guard does not see MCP writes. Tool results already confirm headings, so skip the Step 6 audit grep for those files.
 
 ## Config (inline)
 
@@ -247,7 +247,7 @@ Trigger phrases: "quick capture", "jot this down", "note that", "log this", "cap
 | found, discovered, confirmed, turns out, environment | PROJECT_BRIEF.md |
 | unclear | Ask: decision, status, or environment fact? |
 
-3. Write immediately. Tag `[quick capture]`. STATUS: append to today's entry or create a minimal dated entry. DECISIONS: title + `**Decision:**` line. BRIEF: matching section, or append with `<!-- needs classification -->`.
+3. Write immediately. Tag `[quick capture]`. STATUS: append to today's entry or create a minimal dated entry, with no `summary`. If `status_write` refuses because the folder's Current State has not been converted, do not convert it inside a quick capture: ask the user by popup whether to convert now (Claude drafts the summary and moves reference text out, per Step 4) or to put the item in today's daily note instead. DECISIONS: title + `**Decision:**` line. BRIEF: matching section, or append with `<!-- needs classification -->`.
 4. Commit that one file if the folder is a git repo (Step 6 rule).
 5. Confirm: `Added to [file] → [section]: [item]`.
 

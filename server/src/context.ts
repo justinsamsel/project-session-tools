@@ -114,10 +114,33 @@ export function contextFile(dir: string, name: string): string | null {
 
 // ---------- STATUS parsing ----------
 
-/** Text of the Current State / Current phase section, or the bold lead line before the first entry. */
+/**
+ * Current State built from parts (report 1135): status_write writes this marker, then the summary,
+ * `**Overall phase:**`, `**Next:**` and `**Blocked on:**`. A section without the marker is the old free-text kind.
+ */
+export const BUILT_MARK =
+  "<!-- Built by status_write at each wrap-up from a summary plus the newest entry's Next Steps and Blockers. Do not edit by hand. -->";
+const BUILT_RE = /<!--\s*Built by status_write\b[\s\S]*?-->/;
+const BUILT_PARTS = /^\*\*(?:Overall phase|Next|Blocked on):\*\*/im;
+
+/** The summary and phase of a built section, or null when the section is the old free-text kind. */
+export function parseBuiltState(section: string): { summary: string; phase: string | null } | null {
+  if (!BUILT_RE.test(section)) return null;
+  const rest = section.replace(BUILT_RE, "").replace(/\r\n/g, "\n").trim();
+  const cut = rest.search(BUILT_PARTS);
+  const phase = /^\*\*Overall phase:\*\*[ \t]*(.*)$/im.exec(rest)?.[1].trim() || null;
+  return { summary: (cut >= 0 ? rest.slice(0, cut) : rest).trim(), phase };
+}
+
+/**
+ * Text of the Current State / Current phase section, or the bold lead line before the first entry. A built
+ * section gives its summary only (its Next and Blocked on lists repeat the newest entry, which readers get
+ * separately), so a summary up to maxChars is never cut. HTML comments are dropped.
+ */
 export function currentState(body: string, maxChars = 600): string | null {
-  const sec = /^##\s+Current (?:State|phase)\s*\r?\n([\s\S]*?)(?=^##\s|^---\s*$)/im.exec(body);
-  let text = sec?.[1].trim() ?? null;
+  const sec = /^##\s+Current (?:State|phase)\s*\r?\n([\s\S]*?)(?=^##\s|^---\s*$|$(?![\s\S]))/im.exec(body);
+  const built = sec ? parseBuiltState(sec[1]) : null;
+  let text = built ? built.summary || null : (sec?.[1].replace(/<!--[\s\S]*?-->/g, "").trim() ?? null);
   if (!text) {
     const lead = /^\*\*(?:Overall Phase|Current State|Phase)[^*]*\*\*.*$/im.exec(body);
     text = lead?.[0].trim() ?? null;

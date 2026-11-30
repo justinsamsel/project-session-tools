@@ -2,7 +2,7 @@
 // The model decides what to say; these functions decide where it goes and keep the files in shape.
 
 import { writeFileSync } from "node:fs";
-import { contextFile, daysBetween, parseFrontmatter, read, setFrontmatter, statusEntries, subsection, today } from "./context.js";
+import { BUILT_MARK, contextFile, daysBetween, parseBuiltState, parseFrontmatter, read, setFrontmatter, statusEntries, subsection, today } from "./context.js";
 // statusEntries (any dated ##/### heading) feeds staleness; datedBlocks (## YYYY-MM-DD only) feeds bloat and condense.
 
 const DATED_H2 = /^##\s+\d{4}-\d{2}-\d{2}/m;
@@ -19,9 +19,18 @@ export const BLOAT_ENTRIES = 8;
 export const KEEP_DEFAULT = 6;
 export const KEEP_MIN = 5;
 
+/** Current State summary sizes (report 1135, picks 2026-11-29): readers show 600 characters. */
+export const SUMMARY_WARN = 600;
+export const SUMMARY_MAX = 1500;
+/** Items copied into each of Next and Blocked on; the rest are counted, not copied. */
+export const LIST_CAP = 5;
+
 export interface StatusInput {
   date?: string;
   label: string;
+  /** Where the work stands, in plain sentences. Required until the folder's Current State has been built once. */
+  summary?: string;
+  /** Older name for summary, still accepted. */
   currentState?: string;
   phase?: string;
   completed?: string[];
@@ -77,19 +86,68 @@ function requireStatus(dir: string): string {
 
 // ---------- STATUS write ----------
 
+const SECTION_RE = /^(##[ \t]+Current (?:State|phase)[ \t]*\n)([\s\S]*?)(?=^##\s|^---\s*$|$(?![\s\S]))/im;
+const LEAD_RE = /^\*\*(?:Overall Phase|Current State|Phase):?\*\*.*$/im;
+
+/** The Current State text as it stands (section body, or the old bold lead line), or null. */
+function readCurrentState(body: string): string | null {
+  const s = SECTION_RE.exec(body);
+  if (s) return s[2].trim();
+  return LEAD_RE.exec(body)?.[0].trim() ?? null;
+}
+
 /** Replace the Current State section (or lead line). Returns the new body and the text it replaced. */
 function setCurrentState(body: string, state: string): { body: string; replaced: string | null } {
-  const section = /^(##[ \t]+Current (?:State|phase)[ \t]*\n)([\s\S]*?)(?=^##\s|^---\s*$)/im;
-  const s = section.exec(body);
-  if (s) return { body: body.replace(section, (_m, head) => `${head}\n${state.trim()}\n\n`), replaced: s[2].trim() };
-  const lead = /^\*\*(?:Overall Phase|Current State|Phase):?\*\*.*$/im;
-  const l = lead.exec(body);
-  if (l) return { body: body.replace(lead, state.trim()), replaced: l[0].trim() };
+  const s = SECTION_RE.exec(body);
+  if (s) {
+    const tail = body.slice(s.index + s[0].length) ? "\n\n" : "\n";
+    return { body: body.replace(SECTION_RE, (_m, head) => `${head}\n${state.trim()}${tail}`), replaced: s[2].trim() };
+  }
+  const l = LEAD_RE.exec(body);
+  if (l) return { body: body.replace(LEAD_RE, () => `## Current State\n\n${state.trim()}\n`), replaced: l[0].trim() };
   const h1 = /^#\s.*\n/m.exec(body);
   const block = `## Current State\n\n${state.trim()}\n\n---\n\n`;
   if (!h1) return { body: block + body, replaced: null };
   const at = h1.index + h1[0].length;
   return { body: body.slice(0, at) + "\n" + block + body.slice(at).replace(/^\n+/, ""), replaced: null };
+}
+
+/** Refuse a summary the section cannot hold; warn when readers would cut it. */
+function checkSummary(summary: string): string[] {
+  if (summary.length > SUMMARY_MAX)
+    throw new Error(
+      `summary is ${summary.length} characters, over the ${SUMMARY_MAX} limit. Move reference text to PROJECT_BRIEF.md or a file ` +
+        `under references/docs/, name it in the wrap-up report, and send a summary of where the work stands.`,
+    );
+  if (/^(?:#{1,6}\s|---\s*$)/m.test(summary)) throw new Error("summary cannot contain a heading or a --- line; either would end the Current State section.");
+  if (/^\*\*(?:Overall phase|Next|Blocked on):\*\*/im.test(summary))
+    throw new Error("summary cannot contain the Overall phase, Next or Blocked on lines; status_write writes those itself.");
+  if (/<!--/.test(summary)) throw new Error("summary cannot contain an HTML comment.");
+  return summary.length > SUMMARY_WARN
+    ? [`summary is ${summary.length} characters; readers show the first ${SUMMARY_WARN}. Shorten it, or move detail to the BRIEF.`]
+    : [];
+}
+
+function listLines(label: string, items: string[], empty: string): string[] {
+  if (!items.length) return [`**${label}:** ${empty}`];
+  const lines = [`**${label}:**`, ...items.slice(0, LIST_CAP).map((b) => `- ${b}`)];
+  if (items.length > LIST_CAP) lines.push(`- ${items.length - LIST_CAP} more in the newest entry`);
+  return lines;
+}
+
+/** The built Current State: marker, summary, phase, then Next and Blocked on copied from the newest entry. */
+export function buildCurrentState(summary: string, phase: string, nextSteps: string[], blockers: string[]): string {
+  return [
+    BUILT_MARK,
+    "",
+    summary.trim(),
+    "",
+    `**Overall phase:** ${phase}`,
+    "",
+    ...listLines("Next", nextSteps, "none recorded"),
+    "",
+    ...listLines("Blocked on", blockers, "none"),
+  ].join("\n");
 }
 
 /** Dated H2 blocks (`## YYYY-MM-DD...`), in file order, each running to the next H2. Shared by bloat and condense. */
@@ -181,16 +239,27 @@ export function writeStatus(dir: string, input: StatusInput) {
   const heading = `${date}, ${input.label.trim()}`;
   let { fm, body } = splitFrontmatter(text);
 
-  let replacedCurrentState: string | null = null;
-  if (input.currentState) ({ body, replaced: replacedCurrentState } = setCurrentState(body, input.currentState));
-  // Piece 6: warn (never block) when the new Current State leaves out a sentence of the old one.
-  const droppedCurrentState = replacedCurrentState && input.currentState ? droppedSentences(replacedCurrentState, input.currentState) : [];
-  const warnings = droppedCurrentState.length
-    ? [
-        `Current State dropped ${droppedCurrentState.length} sentence${droppedCurrentState.length === 1 ? "" : "s"} from the old text; ` +
-          "check each in droppedCurrentState is resolved, else carry it forward.",
-      ]
-    : [];
+  // Report 1135: Current State is built from a summary plus the newest entry's lists. Every check runs
+  // before anything is written, so a refused call leaves the file as it was.
+  const summary = (input.summary ?? input.currentState ?? "").trim() || null;
+  const oldState = readCurrentState(body);
+  const built = oldState ? parseBuiltState(oldState) : null;
+  if (!summary && !built)
+    throw new Error(
+      "status_write needs a summary: this folder's Current State has not been built from parts yet. Send `summary` " +
+        `(where the work stands, plain sentences, up to ${SUMMARY_WARN} characters shown, ${SUMMARY_MAX} at most). Move any ` +
+        "reference text from the old section to PROJECT_BRIEF.md or references/docs/ and ask the user before dropping anything.",
+    );
+  const warnings = summary ? checkSummary(summary) : [];
+
+  // Piece 6: warn (never block) when the new summary leaves out a sentence of the old one. A built section is
+  // compared summary to summary, since its lists are rebuilt from the entry.
+  const droppedCurrentState = summary && oldState ? droppedSentences(built ? built.summary : oldState, summary) : [];
+  if (droppedCurrentState.length)
+    warnings.push(
+      `Current State dropped ${droppedCurrentState.length} sentence${droppedCurrentState.length === 1 ? "" : "s"} from the old text; ` +
+        "check each in droppedCurrentState is resolved, else carry it forward or move it to the BRIEF.",
+    );
 
   // Same day + same label: merge instead of stacking a duplicate block.
   const sameRe = new RegExp(`^##\\s+${heading.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\n[\\s\\S]*?(?=^##\\s|$(?![\\s\\S]))`, "im");
@@ -213,6 +282,15 @@ export function writeStatus(dir: string, input: StatusInput) {
     action = "inserted";
     added = SUBSECTIONS.reduce((n, [k]) => n + bullets(input[k]).length, 0);
   }
+
+  // Build the section from the newest entry now in the body (the one just written or merged, unless the
+  // call back-dated an entry behind a newer one).
+  const newest = statusEntries(body)[0];
+  const phase = input.phase?.trim() || built?.phase || parseFrontmatter(text).data.status || "not recorded";
+  const state = buildCurrentState(summary ?? built!.summary, phase, newest?.nextSteps ?? [], newest?.blockers ?? []);
+  let replacedCurrentState: string | null;
+  ({ body, replaced: replacedCurrentState } = setCurrentState(body, state));
+  if (!summary) replacedCurrentState = null; // lists only: nothing the session wrote was replaced
 
   let out = fm + body;
   if (fm) {
