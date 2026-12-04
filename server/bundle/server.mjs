@@ -2981,7 +2981,7 @@ var require_compile = __commonJS({
       const schOrFunc = root.refs[ref];
       if (schOrFunc)
         return schOrFunc;
-      let _sch = resolve2.call(this, root, ref);
+      let _sch = resolve3.call(this, root, ref);
       if (_sch === void 0) {
         const schema = (_a = root.localRefs) === null || _a === void 0 ? void 0 : _a[ref];
         const { schemaId } = this.opts;
@@ -3008,7 +3008,7 @@ var require_compile = __commonJS({
     function sameSchemaEnv(s1, s2) {
       return s1.schema === s2.schema && s1.root === s2.root && s1.baseId === s2.baseId;
     }
-    function resolve2(root, ref) {
+    function resolve3(root, ref) {
       let sch;
       while (typeof (sch = this.refs[ref]) == "string")
         ref = sch;
@@ -3872,7 +3872,7 @@ var require_fast_uri = __commonJS({
       }
       return uri;
     }
-    function resolve2(baseURI, relativeURI, options) {
+    function resolve3(baseURI, relativeURI, options) {
       const schemelessOptions = options ? Object.assign({ scheme: "null" }, options) : { scheme: "null" };
       const {
         parsed: baseParsed,
@@ -4263,7 +4263,7 @@ var require_fast_uri = __commonJS({
     var fastUri = {
       SCHEMES,
       normalize,
-      resolve: resolve2,
+      resolve: resolve3,
       resolveComponent,
       equal,
       serialize,
@@ -19384,7 +19384,7 @@ var Protocol = class {
           return;
         }
         const pollInterval = task2.pollInterval ?? this._options?.defaultTaskPollInterval ?? 1e3;
-        await new Promise((resolve2) => setTimeout(resolve2, pollInterval));
+        await new Promise((resolve3) => setTimeout(resolve3, pollInterval));
         options?.signal?.throwIfAborted();
       }
     } catch (error2) {
@@ -19401,7 +19401,7 @@ var Protocol = class {
    */
   request(request, resultSchema, options) {
     const { relatedRequestId, resumptionToken, onresumptiontoken, task, relatedTask } = options ?? {};
-    return new Promise((resolve2, reject) => {
+    return new Promise((resolve3, reject) => {
       const earlyReject = (error2) => {
         reject(error2);
       };
@@ -19479,7 +19479,7 @@ var Protocol = class {
           if (!parseResult.success) {
             reject(parseResult.error);
           } else {
-            resolve2(parseResult.data);
+            resolve3(parseResult.data);
           }
         } catch (error2) {
           reject(error2);
@@ -19741,12 +19741,12 @@ var Protocol = class {
       }
     } catch {
     }
-    return new Promise((resolve2, reject) => {
+    return new Promise((resolve3, reject) => {
       if (signal.aborted) {
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
         return;
       }
-      const timeoutId = setTimeout(resolve2, interval);
+      const timeoutId = setTimeout(resolve3, interval);
       signal.addEventListener("abort", () => {
         clearTimeout(timeoutId);
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
@@ -20886,7 +20886,7 @@ var McpServer = class {
     let task = createTaskResult.task;
     const pollInterval = task.pollInterval ?? 5e3;
     while (task.status !== "completed" && task.status !== "failed" && task.status !== "cancelled") {
-      await new Promise((resolve2) => setTimeout(resolve2, pollInterval));
+      await new Promise((resolve3) => setTimeout(resolve3, pollInterval));
       const updatedTask = await extra.taskStore.getTask(taskId);
       if (!updatedTask) {
         throw new McpError(ErrorCode.InternalError, `Task ${taskId} not found during polling`);
@@ -21550,12 +21550,12 @@ var StdioServerTransport = class {
     this.onclose?.();
   }
   send(message) {
-    return new Promise((resolve2) => {
+    return new Promise((resolve3) => {
       const json = serializeMessage(message);
       if (this._stdout.write(json)) {
-        resolve2();
+        resolve3();
       } else {
-        this._stdout.once("drain", resolve2);
+        this._stdout.once("drain", resolve3);
       }
     });
   }
@@ -21924,7 +21924,8 @@ function recordHealth(dir, score2, date3 = today()) {
 }
 
 // src/writer.ts
-import { writeFileSync as writeFileSync2 } from "node:fs";
+import { existsSync as existsSync2, mkdirSync, writeFileSync as writeFileSync2 } from "node:fs";
+import { basename as basename2, dirname, join as join2, resolve as resolve2 } from "node:path";
 var DATED_H2 = /^##\s+\d{4}-\d{2}-\d{2}/m;
 var SUBSECTIONS = [
   ["completed", "Completed"],
@@ -21948,7 +21949,58 @@ function load(path) {
   return { text: raw.replace(/\r\n/g, "\n"), eol: eolOf(raw) };
 }
 function save(path, text, eol) {
+  mkdirSync(dirname(path), { recursive: true });
   writeFileSync2(path, eol === "\n" ? text : text.replace(/\n/g, eol), "utf8");
+}
+var MARKUP_RE = /<\/?(?:parameter|invoke|function_calls)\b[^>]*>|<\/(?:context|decision|alternatives|implications|supersedes|title|summary|label|phase)>/i;
+function refuseMarkup(fields) {
+  for (const [name, value] of Object.entries(fields)) {
+    for (const s of Array.isArray(value) ? value : value ? [value] : []) {
+      const m = MARKUP_RE.exec(s);
+      if (m)
+        throw new Error(
+          `${name} contains tool-call markup (${JSON.stringify(m[0])}), so nothing was written. Resend with every field as its own plain-text argument and no tag text inside any value.`
+        );
+    }
+  }
+}
+var TRAILING_DATE = /\s*(?:,|\(|\s[-–—])\s*(\d{4}-\d{2}-\d{2})\)?\s*$/;
+var LEADING_DATE = /^\s*(\d{4}-\d{2}-\d{2})\s*(?:,|:|[-–—]\s)\s*/;
+function splitDate(text) {
+  const t = TRAILING_DATE.exec(text);
+  if (t && t.index > 0) return { text: text.slice(0, t.index).trim(), date: t[1] };
+  const l = LEADING_DATE.exec(text);
+  if (l && l[0].length < text.length) return { text: text.slice(l[0].length).trim(), date: l[1] };
+  return { text: text.trim(), date: null };
+}
+function inVault(dir) {
+  let d = resolve2(dir);
+  for (let i = 0; i < 15; i++) {
+    if (existsSync2(join2(d, ".obsidian"))) return true;
+    const up = dirname(d);
+    if (up === d) return false;
+    d = up;
+  }
+  return false;
+}
+function starter(dir, kind, date3) {
+  const briefPath = contextFile(dir, "PROJECT_BRIEF.md");
+  const brief = briefPath ? parseFrontmatter(read(briefPath) ?? "") : null;
+  const flat = briefPath !== null && resolve2(dirname(briefPath)) === resolve2(dir);
+  const name = kind === "status" ? "STATUS.md" : "DECISIONS.md";
+  const path = join2(flat ? dir : join2(dir, "context"), name);
+  const h1 = brief ? /^#\s+(?:Project Brief:\s*)?(.+?)\s*$/m.exec(brief.body)?.[1] : void 0;
+  const title = h1 || basename2(resolve2(dir));
+  const withFm = brief !== null && Object.keys(brief.data).length > 0 || inVault(dir);
+  const fm = withFm ? ["---", `type: ${kind}`, `project: ${brief?.data.project || basename2(resolve2(dir))}`, `status: ${brief?.data.status || "active"}`, `last-updated: ${date3}`, "---", ""].join("\n") : "";
+  const body = kind === "status" ? `# Status: ${title}
+` : `# Decisions: ${title}
+
+Approach decisions made on this project. Each entry records what was decided, what was considered, and why.
+
+---
+`;
+  return { path, text: fm ? fm + "\n" + body : body };
 }
 function norm(s) {
   return s.toLowerCase().replace(/[`*_]/g, "").replace(/\s+/g, " ").trim();
@@ -22100,10 +22152,23 @@ function bloat(statusText) {
   };
 }
 function writeStatus(dir, input) {
-  const path = requireStatus(dir);
-  const { text, eol } = load(path);
-  const date3 = input.date ?? today();
-  const heading = `${date3}, ${input.label.trim()}`;
+  refuseMarkup({
+    label: input.label,
+    summary: input.summary,
+    currentState: input.currentState,
+    phase: input.phase,
+    completed: input.completed,
+    inProgress: input.inProgress,
+    blockers: input.blockers,
+    nextSteps: input.nextSteps
+  });
+  const labelled = splitDate(input.label);
+  const date3 = input.date ?? labelled.date ?? today();
+  const heading = `${date3}, ${labelled.text}`;
+  const existing = contextFile(dir, "STATUS.md");
+  const fresh = existing ? null : starter(dir, "status", date3);
+  const path = existing ?? fresh.path;
+  const { text, eol } = fresh ? { text: fresh.text, eol: "\n" } : load(path);
   let { fm, body } = splitFrontmatter(text);
   const summary = (input.summary ?? input.currentState ?? "").trim() || null;
   const oldState = readCurrentState(body);
@@ -22150,9 +22215,19 @@ function writeStatus(dir, input) {
     if (input.phase) updates.status = input.phase;
     out = setFrontmatter(out, updates);
   }
-  const changed = out !== text;
+  const changed = fresh !== null || out !== text;
   if (changed) save(path, out, eol);
-  return { path, heading, action: changed ? action : "unchanged", bulletsAdded: added, replacedCurrentState, droppedCurrentState, warnings, bloat: bloat(out) };
+  return {
+    path,
+    heading,
+    action: changed ? action : "unchanged",
+    ...fresh ? { created: true } : {},
+    bulletsAdded: added,
+    replacedCurrentState,
+    droppedCurrentState,
+    warnings,
+    bloat: bloat(out)
+  };
 }
 function condenseStatus(dir, outcomes, keep) {
   const path = requireStatus(dir);
@@ -22200,18 +22275,23 @@ function condenseStatus(dir, outcomes, keep) {
   return { path, condensed: fold.length, kept: blocks.length - fold.length, historyRows, lines: out.split("\n").length };
 }
 function appendDecision(dir, input) {
-  const path = contextFile(dir, "DECISIONS.md");
-  if (!path) throw new Error("No DECISIONS.md in this project. Bootstrap with session-context-updater Entry Point B first.");
-  const { text, eol } = load(path);
-  const date3 = input.date ?? today();
+  refuseMarkup({ ...input });
   const warnings = [];
+  const titled = splitDate(input.title);
+  const date3 = input.date ?? titled.date ?? today();
+  if (titled.date && titled.date !== date3)
+    warnings.push(`The title carried ${titled.date} and date is ${date3}; the heading uses ${date3}.`);
+  const existing = contextFile(dir, "DECISIONS.md");
+  const fresh = existing ? null : starter(dir, "decisions", date3);
+  const path = existing ?? fresh.path;
+  const { text, eol } = fresh ? { text: fresh.text, eol: "\n" } : load(path);
   const entries = [...text.matchAll(/^(#{2,3})\s+.+,\s*\d{4}-\d{2}-\d{2}\s*$/gm)];
   const lastEntry = entries[entries.length - 1];
   const level = lastEntry ? lastEntry[1] : "###";
-  const title = input.title.trim();
+  const title = titled.text;
   if (new RegExp(`^#{2,3}\\s+${title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")},\\s*${date3}`, "im").test(text))
     return { path, action: "unchanged", warnings: ["A decision with this title and date already exists."] };
-  let out = text;
+  let out = text.replace(/^No decisions (?:recorded )?yet\.?[ \t]*\n+/im, "");
   if (input.supersedes) {
     const needle = norm(input.supersedes);
     const heads = [...out.matchAll(/^#{2,3}\s+(.*)$/gm)].filter((m) => norm(m[1]).includes(needle));
@@ -22248,7 +22328,7 @@ function appendDecision(dir, input) {
   else out = out.slice(0, at).replace(/\s*$/, "\n\n") + entry + "\n" + out.slice(at);
   if (/^---\n/.test(out)) out = setFrontmatter(out, { "last-updated": date3 });
   save(path, out, eol);
-  return { path, action: "appended", heading: `${title}, ${date3}`, warnings };
+  return { path, action: "appended", ...fresh ? { created: true } : {}, heading: `${title}, ${date3}`, warnings };
 }
 var STOP = new Set(
   "the and for with from into that this then than once own per each any all are was were has have had not but via its use run get set new add one two out off also just still only when what which after before need needs".split(" ")
@@ -22312,8 +22392,8 @@ function staleItems(dir, thresholdDays = 14, blockerDays = 7, asOf = today()) {
 }
 
 // src/tickets.ts
-import { existsSync as existsSync2, mkdirSync, readdirSync as readdirSync2, writeFileSync as writeFileSync3 } from "node:fs";
-import { join as join2 } from "node:path";
+import { existsSync as existsSync3, mkdirSync as mkdirSync2, readdirSync as readdirSync2, writeFileSync as writeFileSync3 } from "node:fs";
+import { join as join3 } from "node:path";
 var PREFIX = {
   incident: "INC",
   "service request": "SR",
@@ -22376,11 +22456,11 @@ function loadTicketFiles(paths) {
 }
 function ticketFolders(root) {
   const out = /* @__PURE__ */ new Map();
-  if (!existsSync2(root)) throw new Error(`Projects root not found: ${root}`);
+  if (!existsSync3(root)) throw new Error(`Projects root not found: ${root}`);
   for (const d of readdirSync2(root, { withFileTypes: true })) {
     if (!d.isDirectory()) continue;
     for (const m of d.name.matchAll(FOLDER_TICKET)) {
-      const path = join2(root, d.name);
+      const path = join3(root, d.name);
       const brief = contextFile(path, "PROJECT_BRIEF.md") ?? contextFile(path, "STATUS.md");
       const fm = brief ? parseFrontmatter(read(brief) ?? "").data : {};
       out.set(m[2], { number: m[2], folder: d.name, path, project: fm.project || d.name, phase: fm.status || null });
@@ -22464,8 +22544,8 @@ function scaffold(root, t) {
   const existing = ticketFolders(root).get(String(t.id));
   if (existing) return { ticket: key, action: "skipped", reason: "folder already exists", folder: existing.folder };
   const folder = `${key} - ${sanitize(t.subject)} - ${sanitize(t.requestedForName || t.requesterName)}`;
-  const path = join2(root, folder);
-  mkdirSync(path, { recursive: false });
+  const path = join3(root, folder);
+  mkdirSync2(path, { recursive: false });
   const val = (v, map) => v === void 0 || v === null || v === "" ? "None" : map && map[Number(v)] ? map[Number(v)] : String(v);
   const ticketMd = [
     `# ${key} - ${t.subject.trim()}`,
@@ -22486,9 +22566,9 @@ function scaffold(root, t) {
     t.description ? stripHtml(t.description) : "(no description)",
     ""
   ].join("\n");
-  writeFileSync3(join2(path, "TICKET.md"), ticketMd, "utf8");
-  writeFileSync3(join2(path, "CLAUDE.md"), CLAUDE_MD(key), "utf8");
-  return { ticket: key, action: "created", folder, path, files: [join2(path, "TICKET.md"), join2(path, "CLAUDE.md")] };
+  writeFileSync3(join3(path, "TICKET.md"), ticketMd, "utf8");
+  writeFileSync3(join3(path, "CLAUDE.md"), CLAUDE_MD(key), "utf8");
+  return { ticket: key, action: "created", folder, path, files: [join3(path, "TICKET.md"), join3(path, "CLAUDE.md")] };
 }
 
 // src/index.ts
@@ -22613,7 +22693,7 @@ server.registerTool(
   "status_write",
   {
     title: "Write STATUS entry",
-    description: `Session wrap-up write to STATUS.md (session-context-updater Step 4). Inserts a new dated \`## YYYY-MM-DD, label\` block newest-first (or merges new bullets into today's block with the same label), then rebuilds the whole Current State section from parts: a marker comment, the \`summary\`, \`**Overall phase:**\`, and \`**Next:**\` / \`**Blocked on:**\` copied from the newest entry's Next Steps and Blockers (first ${LIST_CAP} each, the rest counted; an empty list reads none). Refreshes frontmatter \`last-updated\` (and \`status\` when \`phase\` is given) and keeps health/last-check untouched. Refused with nothing written when there is no summary and the section has not been built yet, or when the summary is over ${SUMMARY_MAX} characters. Returns a bloat check; when \`bloat.needed\` is true, write one-line outcomes for \`bloat.wouldCondense\` and call status_condense. Bullets must be specific and actionable.`,
+    description: `Session wrap-up write to STATUS.md (session-context-updater Step 4). Inserts a new dated \`## YYYY-MM-DD, label\` block newest-first (or merges new bullets into today's block with the same label), then rebuilds the whole Current State section from parts: a marker comment, the \`summary\`, \`**Overall phase:**\`, and \`**Next:**\` / \`**Blocked on:**\` copied from the newest entry's Next Steps and Blockers (first ${LIST_CAP} each, the rest counted; an empty list reads none). Refreshes frontmatter \`last-updated\` (and \`status\` when \`phase\` is given) and keeps health/last-check untouched. A folder with no STATUS.md gets one from the template (frontmatter from the BRIEF, \`created: true\` in the result), so never create it with a file tool. A date typed at the start or end of \`label\` is used as the entry date, not repeated. Any field holding tool-call markup is refused with nothing written. Refused with nothing written when there is no summary and the section has not been built yet, or when the summary is over ${SUMMARY_MAX} characters. Returns a bloat check; when \`bloat.needed\` is true, write one-line outcomes for \`bloat.wouldCondense\` and call status_condense. Bullets must be specific and actionable.`,
     inputSchema: {
       project: external_exports.string().describe("Project folder name, ticket number, or absolute path."),
       label: external_exports.string().describe("Short session label for the heading, e.g. 'MCP server pilot'."),
@@ -22662,7 +22742,7 @@ server.registerTool(
   "decision_append",
   {
     title: "Append decision",
-    description: "Append a decision to DECISIONS.md in the file's own heading level (`### Title, YYYY-MM-DD` with Context / Decision / Alternatives / Implications). With `supersedes`, also adds a `**Superseded:**` marker under the one older heading that matches. Refuses an exact duplicate title + date.",
+    description: "Append a decision to DECISIONS.md in the file's own heading level (`### Title, YYYY-MM-DD` with Context / Decision / Alternatives / Implications). With `supersedes`, also adds a `**Superseded:**` marker under the one older heading that matches. Refuses an exact duplicate title + date. A folder with no DECISIONS.md gets one from the template (`created: true` in the result), so never create it with a file tool. Send the title without a date: a trailing `, YYYY-MM-DD` is moved to the heading's date, not repeated. Every field is plain prose; a value holding tool-call markup (`</alternatives>`, `<parameter ...>`) is refused with nothing written, so resend with each field separate.",
     inputSchema: {
       project: external_exports.string(),
       title: external_exports.string(),

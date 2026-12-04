@@ -176,7 +176,10 @@ server.registerTool(
       "(or merges new bullets into today's block with the same label), then rebuilds the whole Current State section from parts: a marker " +
       "comment, the `summary`, `**Overall phase:**`, and `**Next:**` / `**Blocked on:**` copied from the newest entry's Next Steps and " +
       `Blockers (first ${LIST_CAP} each, the rest counted; an empty list reads none). Refreshes frontmatter \`last-updated\` (and \`status\` ` +
-      "when `phase` is given) and keeps health/last-check untouched. Refused with nothing written when there is no summary and the section " +
+      "when `phase` is given) and keeps health/last-check untouched. A folder with no STATUS.md gets one from the template (frontmatter " +
+      "from the BRIEF, `created: true` in the result), so never create it with a file tool. A date typed at the start or end of `label` " +
+      "is used as the entry date, not repeated. Any field holding tool-call markup is refused with nothing written. " +
+      "Refused with nothing written when there is no summary and the section " +
       `has not been built yet, or when the summary is over ${SUMMARY_MAX} characters. Returns a bloat check; when \`bloat.needed\` is true, ` +
       "write one-line outcomes for `bloat.wouldCondense` and call status_condense. Bullets must be specific and actionable.",
     inputSchema: {
@@ -249,7 +252,10 @@ server.registerTool(
     title: "Append decision",
     description:
       "Append a decision to DECISIONS.md in the file's own heading level (`### Title, YYYY-MM-DD` with Context / Decision / Alternatives / Implications). " +
-      "With `supersedes`, also adds a `**Superseded:**` marker under the one older heading that matches. Refuses an exact duplicate title + date.",
+      "With `supersedes`, also adds a `**Superseded:**` marker under the one older heading that matches. Refuses an exact duplicate title + date. " +
+      "A folder with no DECISIONS.md gets one from the template (`created: true` in the result), so never create it with a file tool. " +
+      "Send the title without a date: a trailing `, YYYY-MM-DD` is moved to the heading's date, not repeated. Every field is plain prose; " +
+      "a value holding tool-call markup (`</alternatives>`, `<parameter ...>`) is refused with nothing written, so resend with each field separate.",
     inputSchema: {
       project: z.string(),
       title: z.string(),

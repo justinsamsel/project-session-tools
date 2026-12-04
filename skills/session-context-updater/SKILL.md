@@ -88,7 +88,7 @@ Primary wrap-up. **Load:** `capture.md` + `vault-context.md` + `shared-conventio
 
 ### B: Bootstrap
 
-No context files. **Load:** A's set + `file-templates.md` + `bootstrap-features.md`.
+No context files. **Load:** A's set + `file-templates.md` + `bootstrap-features.md`. Write only `PROJECT_BRIEF.md` with the file tools. Never create `STATUS.md` or `DECISIONS.md` with Write: `status_write` (with a `summary`) and `decision_append` create a missing one from the template themselves, with frontmatter taken from the BRIEF. A host may hold ask rules on hand writes of those two files, and every hand write becomes a permission prompt. No decision this session: leave DECISIONS uncreated.
 
 ### C: Selective update
 
@@ -158,7 +158,7 @@ Search BRIEF, STATUS, and DECISIONS for those entities. Do **not** search or pat
 
 ## Step 4: Generate
 
-STATUS and DECISIONS go through the tools (see MCP Tools). Make every other context-file write as a **region edit** with the host's file tools (Edit / Write), never a shell script, heredoc, or `python -c`: a file-tool call names the path it wrote, and commit tooling uses that to tell this session's work from another session's.
+STATUS and DECISIONS go through the tools (see MCP Tools), including the first write on a folder that has neither file yet. Put plain prose in each field: a field that holds tool-call markup (`</alternatives>`, `<parameter ...>`) is refused with nothing written, so resend with every field separate, and never repair a written entry with Edit. Make every other context-file write as a **region edit** with the host's file tools (Edit / Write), never a shell script, heredoc, or `python -c`: a file-tool call names the path it wrote, and commit tooling uses that to tell this session's work from another session's.
 
 **Batch the writes.** Once the package is decided, send every independent write (each BRIEF region edit, the frontmatter edit, `status_write`, `decision_append`) in one message as parallel tool calls. Each Edit still matches its exact old text; a failed match fails only that edit, so fix and resend that one. When the package changes the trio, load `references/next-session-prompt.md` in that same message so the primer can be written right after.
 

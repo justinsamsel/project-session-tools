@@ -1,7 +1,8 @@
 // Write side for session-context-updater: STATUS entries, STATUS condense, DECISIONS entries, stale items.
 // The model decides what to say; these functions decide where it goes and keep the files in shape.
 
-import { writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { BUILT_MARK, contextFile, daysBetween, parseBuiltState, parseFrontmatter, read, setFrontmatter, statusEntries, subsection, today } from "./context.js";
 // statusEntries (any dated ##/### heading) feeds staleness; datedBlocks (## YYYY-MM-DD only) feeds bloat and condense.
 
@@ -62,7 +63,82 @@ function load(path: string): { text: string; eol: string } {
 }
 
 function save(path: string, text: string, eol: string) {
+  mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, eol === "\n" ? text : text.replace(/\n/g, eol), "utf8");
+}
+
+/**
+ * Tool-call markup typed inside a field (`</alternatives>`, `<parameter name="implications">`, a whole
+ * `<invoke ...>` block). Writing it would leave garbage the model then cleans up by hand, and a host's
+ * ask rule on hand edits of STATUS or DECISIONS turns each cleanup into a permission prompt (measured
+ * 2026-12-03: 11 of 32 such prompts in the Command Center logs). Refused with nothing written.
+ */
+const MARKUP_RE = /<\/?(?:parameter|invoke|function_calls)\b[^>]*>|<\/(?:context|decision|alternatives|implications|supersedes|title|summary|label|phase)>/i;
+
+function refuseMarkup(fields: Record<string, string | string[] | undefined>) {
+  for (const [name, value] of Object.entries(fields)) {
+    for (const s of Array.isArray(value) ? value : value ? [value] : []) {
+      const m = MARKUP_RE.exec(s);
+      if (m)
+        throw new Error(
+          `${name} contains tool-call markup (${JSON.stringify(m[0])}), so nothing was written. ` +
+            "Resend with every field as its own plain-text argument and no tag text inside any value.",
+        );
+    }
+  }
+}
+
+/** A date typed into a title or label as well as sent as `date`, e.g. "Reinstalled X, 2026-12-02". */
+// Only the heading shapes (", date", "(date)", " - date"), so a title that ends on a date in prose,
+// like "Cutover moved to 2026-12-10", is left alone.
+const TRAILING_DATE = /\s*(?:,|\(|\s[-–—])\s*(\d{4}-\d{2}-\d{2})\)?\s*$/;
+const LEADING_DATE = /^\s*(\d{4}-\d{2}-\d{2})\s*(?:,|:|[-–—]\s)\s*/;
+
+/** Strip a date from either end of a heading text. Returns the clean text and the date it held, if any. */
+function splitDate(text: string): { text: string; date: string | null } {
+  const t = TRAILING_DATE.exec(text);
+  if (t && t.index > 0) return { text: text.slice(0, t.index).trim(), date: t[1] };
+  const l = LEADING_DATE.exec(text);
+  if (l && l[0].length < text.length) return { text: text.slice(l[0].length).trim(), date: l[1] };
+  return { text: text.trim(), date: null };
+}
+
+function inVault(dir: string): boolean {
+  let d = resolve(dir);
+  for (let i = 0; i < 15; i++) {
+    if (existsSync(join(d, ".obsidian"))) return true;
+    const up = dirname(d);
+    if (up === d) return false;
+    d = up;
+  }
+  return false;
+}
+
+/**
+ * A new STATUS.md or DECISIONS.md, for a folder that has none yet (a new ticket's first wrap-up). Goes in
+ * `context/` unless the BRIEF sits flat at the folder root. Frontmatter (`type`, `project`, `status`,
+ * `last-updated`) when the BRIEF carries frontmatter or the folder is inside an Obsidian vault; `project`
+ * and `status` come from the BRIEF, else the folder name and `active`. Title from the BRIEF's H1.
+ * Creating it here instead of with the host's file tools keeps a host ask rule on hand edits quiet
+ * (measured 2026-12-03: 14 of 32 such prompts were these first writes).
+ */
+function starter(dir: string, kind: "status" | "decisions", date: string): { path: string; text: string } {
+  const briefPath = contextFile(dir, "PROJECT_BRIEF.md");
+  const brief = briefPath ? parseFrontmatter(read(briefPath) ?? "") : null;
+  const flat = briefPath !== null && resolve(dirname(briefPath)) === resolve(dir);
+  const name = kind === "status" ? "STATUS.md" : "DECISIONS.md";
+  const path = join(flat ? dir : join(dir, "context"), name);
+  const h1 = brief ? /^#\s+(?:Project Brief:\s*)?(.+?)\s*$/m.exec(brief.body)?.[1] : undefined;
+  const title = h1 || basename(resolve(dir));
+  const withFm = (brief !== null && Object.keys(brief.data).length > 0) || inVault(dir);
+  const fm = withFm
+    ? ["---", `type: ${kind}`, `project: ${brief?.data.project || basename(resolve(dir))}`, `status: ${brief?.data.status || "active"}`, `last-updated: ${date}`, "---", ""].join("\n")
+    : "";
+  const body =
+    kind === "status"
+      ? `# Status: ${title}\n`
+      : `# Decisions: ${title}\n\nApproach decisions made on this project. Each entry records what was decided, what was considered, and why.\n\n---\n`;
+  return { path, text: fm ? fm + "\n" + body : body };
 }
 
 function norm(s: string): string {
@@ -233,10 +309,19 @@ export function bloat(statusText: string): Bloat {
 }
 
 export function writeStatus(dir: string, input: StatusInput) {
-  const path = requireStatus(dir);
-  const { text, eol } = load(path);
-  const date = input.date ?? today();
-  const heading = `${date}, ${input.label.trim()}`;
+  refuseMarkup({
+    label: input.label, summary: input.summary, currentState: input.currentState, phase: input.phase,
+    completed: input.completed, inProgress: input.inProgress, blockers: input.blockers, nextSteps: input.nextSteps,
+  });
+  const labelled = splitDate(input.label);
+  const date = input.date ?? labelled.date ?? today();
+  const heading = `${date}, ${labelled.text}`;
+  // No STATUS yet (a new ticket's first wrap-up): start one from the template in memory. It is saved only
+  // if every check below passes, so a refused call still leaves no file behind.
+  const existing = contextFile(dir, "STATUS.md");
+  const fresh = existing ? null : starter(dir, "status", date);
+  const path = existing ?? fresh!.path;
+  const { text, eol } = fresh ? { text: fresh.text, eol: "\n" } : load(path);
   let { fm, body } = splitFrontmatter(text);
 
   // Report 1135: Current State is built from a summary plus the newest entry's lists. Every check runs
@@ -298,9 +383,12 @@ export function writeStatus(dir: string, input: StatusInput) {
     if (input.phase) updates.status = input.phase;
     out = setFrontmatter(out, updates);
   }
-  const changed = out !== text;
+  const changed = fresh !== null || out !== text;
   if (changed) save(path, out, eol);
-  return { path, heading, action: changed ? action : "unchanged", bulletsAdded: added, replacedCurrentState, droppedCurrentState, warnings, bloat: bloat(out) };
+  return {
+    path, heading, action: changed ? action : "unchanged", ...(fresh ? { created: true } : {}),
+    bulletsAdded: added, replacedCurrentState, droppedCurrentState, warnings, bloat: bloat(out),
+  };
 }
 
 // ---------- STATUS condense ----------
@@ -378,12 +466,27 @@ export interface DecisionInput {
   supersedes?: string;
 }
 
-export function appendDecision(dir: string, input: DecisionInput) {
-  const path = contextFile(dir, "DECISIONS.md");
-  if (!path) throw new Error("No DECISIONS.md in this project. Bootstrap with session-context-updater Entry Point B first.");
-  const { text, eol } = load(path);
-  const date = input.date ?? today();
+export interface DecisionResult {
+  path: string;
+  action: "appended" | "unchanged";
+  heading?: string;
+  /** True when this call made the DECISIONS.md file. */
+  created?: boolean;
+  warnings: string[];
+}
+
+export function appendDecision(dir: string, input: DecisionInput): DecisionResult {
+  refuseMarkup({ ...input });
   const warnings: string[] = [];
+  const titled = splitDate(input.title);
+  const date = input.date ?? titled.date ?? today();
+  if (titled.date && titled.date !== date)
+    warnings.push(`The title carried ${titled.date} and date is ${date}; the heading uses ${date}.`);
+  // No DECISIONS yet (a new ticket's first decision): start one from the template.
+  const existing = contextFile(dir, "DECISIONS.md");
+  const fresh = existing ? null : starter(dir, "decisions", date);
+  const path = existing ?? fresh!.path;
+  const { text, eol } = fresh ? { text: fresh.text, eol: "\n" } : load(path);
 
   // The skill's entry shape is `### Title, YYYY-MM-DD`. Use the level the file's newest such entry uses,
   // and insert right after that entry's block, so a trailing older-format list or "Earlier history"
@@ -391,11 +494,12 @@ export function appendDecision(dir: string, input: DecisionInput) {
   const entries = [...text.matchAll(/^(#{2,3})\s+.+,\s*\d{4}-\d{2}-\d{2}\s*$/gm)];
   const lastEntry = entries[entries.length - 1];
   const level = lastEntry ? lastEntry[1] : "###";
-  const title = input.title.trim();
+  const title = titled.text;
   if (new RegExp(`^#{2,3}\\s+${title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")},\\s*${date}`, "im").test(text))
     return { path, action: "unchanged", warnings: ["A decision with this title and date already exists."] };
 
-  let out = text;
+  // A template placeholder goes once the first real entry lands.
+  let out = text.replace(/^No decisions (?:recorded )?yet\.?[ \t]*\n+/im, "");
   if (input.supersedes) {
     const needle = norm(input.supersedes);
     const heads = [...out.matchAll(/^#{2,3}\s+(.*)$/gm)].filter((m) => norm(m[1]).includes(needle));
@@ -434,7 +538,7 @@ export function appendDecision(dir: string, input: DecisionInput) {
   if (/^---\n/.test(out)) out = setFrontmatter(out, { "last-updated": date });
 
   save(path, out, eol);
-  return { path, action: "appended", heading: `${title}, ${date}`, warnings };
+  return { path, action: "appended", ...(fresh ? { created: true } : {}), heading: `${title}, ${date}`, warnings };
 }
 
 // ---------- staleness ----------
