@@ -21964,6 +21964,20 @@ function refuseMarkup(fields) {
     }
   }
 }
+var OWN_CLOSE_FIELDS = ["title", "context", "decision", "alternatives", "implications", "supersedes"];
+function stripOwnClosingTag(input, warnings) {
+  const out = { ...input };
+  for (const name of OWN_CLOSE_FIELDS) {
+    const v = out[name];
+    if (typeof v !== "string") continue;
+    const re = new RegExp(`\\s*</${name}>\\s*$`, "i");
+    if (re.test(v)) {
+      out[name] = v.replace(re, "");
+      warnings.push(`${name} ended with a stray </${name}> tag; it was removed.`);
+    }
+  }
+  return out;
+}
 var TRAILING_DATE = /\s*(?:,|\(|\s[-–—])\s*(\d{4}-\d{2}-\d{2})\)?\s*$/;
 var LEADING_DATE = /^\s*(\d{4}-\d{2}-\d{2})\s*(?:,|:|[-–—]\s)\s*/;
 function splitDate(text) {
@@ -22274,9 +22288,10 @@ function condenseStatus(dir, outcomes, keep) {
   save(path, out, eol);
   return { path, condensed: fold.length, kept: blocks.length - fold.length, historyRows, lines: out.split("\n").length };
 }
-function appendDecision(dir, input) {
-  refuseMarkup({ ...input });
+function appendDecision(dir, rawInput) {
   const warnings = [];
+  const input = stripOwnClosingTag(rawInput, warnings);
+  refuseMarkup({ ...input });
   const titled = splitDate(input.title);
   const date3 = input.date ?? titled.date ?? today();
   if (titled.date && titled.date !== date3)

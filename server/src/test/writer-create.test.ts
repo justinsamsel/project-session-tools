@@ -119,6 +119,24 @@ test("tool-call markup inside a field is refused with nothing written", () => {
   appendDecision(dir, { title: "T", date: "2026-12-03", context: "Use <hostname> in the path; 3 < 4.", decision: "Keep the <context> wording." });
 });
 
+test("a lone closing tag at the end of its own field is stripped with a warning", () => {
+  const dir = ticket();
+  const r = appendDecision(dir, { title: "T", date: "2026-12-03", context: "c", decision: "d", implications: "Nothing else.</implications>" });
+  assert.equal(r.action, "appended");
+  assert.ok(r.warnings.some((w) => /implications ended with a stray/.test(w)));
+  const text = readFileSync(join(dir, "context", "DECISIONS.md"), "utf8");
+  assert.match(text, /\*\*Implications:\*\* Nothing else\.\n/);
+  assert.doesNotMatch(text, /<\/implications>/);
+});
+
+test("a closing tag for a different field is still refused", () => {
+  const dir = ticket();
+  assert.throws(
+    () => appendDecision(dir, { title: "T", date: "2026-12-03", context: "c", decision: "d", alternatives: "x</implications>" }),
+    /alternatives contains tool-call markup/,
+  );
+});
+
 test("a date typed into the title or label is not doubled", () => {
   const dir = ticket();
   const r = appendDecision(dir, { title: "Reinstalled FSP600_829, 2026-12-02", date: "2026-12-02", context: "c", decision: "d" });

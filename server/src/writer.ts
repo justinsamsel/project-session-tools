@@ -88,6 +88,27 @@ function refuseMarkup(fields: Record<string, string | string[] | undefined>) {
   }
 }
 
+const OWN_CLOSE_FIELDS = ["title", "context", "decision", "alternatives", "implications", "supersedes"] as const;
+
+/**
+ * A field that ends in its own closing tag and nothing else tag-like (`...text</implications>`): the model closed
+ * the XML it was typing. Remove it and say so; the markup check then runs on what is left, so a closing tag
+ * followed by another parameter is still refused.
+ */
+function stripOwnClosingTag(input: DecisionInput, warnings: string[]): DecisionInput {
+  const out: DecisionInput = { ...input };
+  for (const name of OWN_CLOSE_FIELDS) {
+    const v = out[name];
+    if (typeof v !== "string") continue;
+    const re = new RegExp(`\\s*</${name}>\\s*$`, "i");
+    if (re.test(v)) {
+      out[name] = v.replace(re, "");
+      warnings.push(`${name} ended with a stray </${name}> tag; it was removed.`);
+    }
+  }
+  return out;
+}
+
 /** A date typed into a title or label as well as sent as `date`, e.g. "Reinstalled X, 2026-12-02". */
 // Only the heading shapes (", date", "(date)", " - date"), so a title that ends on a date in prose,
 // like "Cutover moved to 2026-12-10", is left alone.
@@ -475,9 +496,10 @@ export interface DecisionResult {
   warnings: string[];
 }
 
-export function appendDecision(dir: string, input: DecisionInput): DecisionResult {
-  refuseMarkup({ ...input });
+export function appendDecision(dir: string, rawInput: DecisionInput): DecisionResult {
   const warnings: string[] = [];
+  const input = stripOwnClosingTag(rawInput, warnings);
+  refuseMarkup({ ...input });
   const titled = splitDate(input.title);
   const date = input.date ?? titled.date ?? today();
   if (titled.date && titled.date !== date)
